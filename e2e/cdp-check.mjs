@@ -1277,6 +1277,37 @@ await scenario("notes-responsive", async () => {
   await p.close();
 });
 
+await scenario("readme-notes-screens", async () => {
+  // README 用。架空の習慣名と記録だけを使う
+  const p = await Page.open();
+  const notes = JSON.stringify({
+    schemaVersion: 1,
+    notes: [
+      noteJson({ id: "r1", type: "error", title: "ビルドでモジュールが見つからない", date: key(shift(-3)),
+        errorText: "Error: Cannot find module '@/components/Header'\n    at src/app/page.tsx:3:1",
+        cause: "ファイル名の大文字・小文字が import と違っていた", fix: "import のパスをファイル名（components/Header.tsx）に合わせた" }),
+      noteJson({ id: "r2", type: "dev", title: "開発ノートの一覧画面", date: key(shift(-2)),
+        done: "一覧と検索を作った", decided: "並び順は日付の新しい順", remaining: "似たエラーの自動表示を作る", remainingDone: false }),
+      noteJson({ id: "r3", type: "learn", title: "useSyncExternalStore の約束事", date: key(shift(-1)),
+        body: "getSnapshot は毎回同じ値を返す。新しいオブジェクトを返すと、無限に再描画される。" }),
+    ],
+  });
+  await openNotes(p, { notes, habit: dataFromPattern("✓✓−✓✓−○") });
+  await p.viewport(1280);
+  await p.eval(`__n.fill(__n.create(), "タイトル", "モジュールが見つからない")`);
+  await p.eval(`__n.fill(__n.create(), "エラー文", ${JSON.stringify("Error: Cannot find module '@/lib/notes'\n    at hooks/useNotes.ts:5:1")})`);
+  await p.waitFor(`!!__n.create().querySelector('section[aria-label="似たエラーの過去の記録"]')`, 3000);
+  await sleep(150);
+  await p.shot("readme-notes-desktop");
+  await p.goto(BASE);
+  await ready(p);
+  await p.waitFor(`!!document.getElementById("resume-heading")`);
+  await p.viewport(390);
+  await sleep(150);
+  await p.shot("readme-home-resume");
+  await p.close();
+});
+
 // ---- 未実施の記録（ブラウザでは確認していない項目を明示する） ----
 const NOT_RUN = [
   ["T15", "ブラウザ未実施（暦日差は Vitest で確認）"],
