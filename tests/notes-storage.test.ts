@@ -96,6 +96,16 @@ describe("保存", () => {
     expect(loadNotes(storage)).toMatchObject({ status: "ready", data });
   });
 
+  it("登録した記録は、読み込み後に別の記録を保存しても文字列が変わらない（項目の並びが同じ）", () => {
+    const storage = new MemoryStorage();
+    const getStorage = () => storage;
+    performAddNote({ ...current(storage), getStorage, draft: draft(), today: TODAY, nowIso: NOW, id: "a" });
+    const first = storage.peek(NOTES_STORAGE_KEY);
+    performAddNote({ ...current(storage), getStorage, draft: draft({ title: "2件目" }), today: TODAY, nowIso: NOW, id: "b" });
+    const second = JSON.parse(storage.peek(NOTES_STORAGE_KEY) ?? "");
+    expect(JSON.stringify(second.notes[1])).toBe(JSON.stringify(JSON.parse(first ?? "").notes[0]));
+  });
+
   it("NT14: 書き込み失敗時は既存データを保持し、saveFailed を返す", () => {
     const raw = JSON.stringify(notesData(errorNote()));
     const storage = new MemoryStorage({ [NOTES_STORAGE_KEY]: raw });

@@ -145,7 +145,8 @@ export function validateDraft(
 }
 
 function buildNote(input: ValidNoteInput, meta: { id: string; createdAt: string; updatedAt: string }): Note {
-  const base = { ...meta, title: input.title, date: input.date };
+  // 項目の並びは読み込み時（lib/notes-storage.ts）と同じにする（保存文字列が無用に変わらないように）
+  const base = { id: meta.id, title: input.title, date: input.date, createdAt: meta.createdAt, updatedAt: meta.updatedAt };
   const t = (field: NoteTextField) => input.texts[field] ?? "";
   switch (input.type) {
     case "error":
@@ -211,4 +212,24 @@ export function newNoteId(fill: (bytes: Uint8Array) => Uint8Array = (b) => crypt
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
   const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/** 記録の本文を、種類ごとの表示順で [項目, 値] の組にする */
+export function noteTexts(note: Note): Array<[NoteTextField, string]> {
+  switch (note.type) {
+    case "error":
+      return [
+        ["errorText", note.errorText],
+        ["cause", note.cause],
+        ["fix", note.fix],
+      ];
+    case "dev":
+      return [
+        ["done", note.done],
+        ["decided", note.decided],
+        ["remaining", note.remaining],
+      ];
+    case "learn":
+      return [["body", note.body]];
+  }
 }

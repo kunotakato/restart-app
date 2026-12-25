@@ -18,6 +18,8 @@ const STORAGE_PATCH = `(() => {
   Storage.prototype.setItem = function (...a) { if (window.__failSet) throw new DOMException("quota", "QuotaExceededError"); return realSet.apply(this, a); };
   window.__raw = () => realGet.call(localStorage, "restart:v1");
   window.__write = (v) => realSet.call(localStorage, "restart:v1", v);
+  window.__rawKey = (k) => realGet.call(localStorage, k);
+  window.__writeKey = (k, v) => realSet.call(localStorage, k, v);
 })();`;
 
 const CLOCK_PATCH = `(() => {
@@ -578,6 +580,348 @@ await scenario("readme-screens", async () => {
   await p.close();
 });
 
+// ---- 開発ノート（/notes） ----
+const NOTES_URL = `${BASE}/notes`;
+const NOTES_KEY = "restart:notes:v1";
+
+/** /notes の操作。入力は React の制御入力に合わせ、ネイティブの value セッター＋input イベントで行う */
+const NOTES_HELPERS = `(() => {
+  const norm = (s) => s.replace(/\\s+/g, " ").trim();
+  window.__n = {
+    create: () => document.querySelector("section[aria-labelledby=note-create-heading]"),
+    article: (title) => [...document.querySelectorAll("article")].find((a) => a.querySelector("h4")?.textContent === title) ?? null,
+    field: (scope, label) => {
+      const l = [...scope.querySelectorAll("label")].find((l) => l.htmlFor && norm(l.textContent).startsWith(label));
+      if (!l) throw new Error("label not found: " + label);
+      return document.getElementById(l.htmlFor);
+    },
+    set: (el, v) => {
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, "value").set.call(el, v);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    },
+    fill: (scope, label, v) => window.__n.set(window.__n.field(scope, label), v),
+    button: (scope, text) => {
+      const b = [...scope.querySelectorAll("button")].find((b) => norm(b.textContent) === text);
+      if (!b) throw new Error("button not found: " + text);
+      b.click();
+      return true;
+    },
+    radio: (scope, text) => {
+      const l = [...scope.querySelectorAll("label")].find((l) => l.querySelector("input[type=radio]") && norm(l.textContent) === text);
+      if (!l) throw new Error("radio not found: " + text);
+      l.querySelector("input").click();
+      return true;
+    },
+    titles: () => [...document.querySelectorAll("article h4")].map((h) => h.textContent),
+  };
+  return true;
+})()`;
+
+async function openNotes(page, { notes = null, habit } = {}) {
+  await page.goto(NOTES_URL);
+  await page.eval("localStorage.clear(), true");
+  if (habit) await page.eval(`window.__write(${JSON.stringify(habit)}), true`);
+  if (notes !== null) await page.eval(`window.__writeKey(${JSON.stringify(NOTES_KEY)}, ${JSON.stringify(notes)}), true`);
+  await page.goto(NOTES_URL);
+  const ok = await page.waitFor(`!!document.getElementById("note-create-heading") || !!document.querySelector("section[role=alert]")`);
+  await page.eval(NOTES_HELPERS);
+  return ok;
+}
+
+/** 新規登録フォームに入力して保存する。fields: { ラベル: 値 } */
+async function addNote(page, type, fields) {
+  await page.eval(`__n.radio(__n.create(), ${JSON.stringify(type)})`);
+  await sleep(50);
+  for (const [label, value] of Object.entries(fields)) {
+    await page.eval(`__n.fill(__n.create(), ${JSON.stringify(label)}, ${JSON.stringify(value)})`);
+  }
+  await sleep(50);
+  await page.eval(`__n.button(__n.create(), "保存する")`);
+  await sleep(150);
+}
+
+const notesRaw = (page) => page.eval(`window.__rawKey(${JSON.stringify(NOTES_KEY)})`);
+const savedNotes = async (page) => JSON.parse((await notesRaw(page)) ?? '{"notes":[]}').notes;
+/** 項目の並び順に依存しない比較用の文字列 */
+const canon = (notes) => JSON.stringify(notes.map((n) => Object.fromEntries(Object.entries(n).sort(([a], [b]) => (a < b ? -1 : 1)))));
+
+function noteJson(overrides) {
+  const base = { createdAt: `${TODAY}T01:00:00.000Z`, updatedAt: `${TODAY}T01:00:00.000Z`, date: TODAY };
+  return { ...base, ...overrides };
+}
+
+await scenario("notes-basic", async () => {
+  const p = await Page.open();
+  const habit = dataFromPattern("✓✓−✓○");
+  await openNotes(p, { habit });
+  let t = await p.text();
+  const emptyMsg = t.includes("まだノートがありません。");
+  const warn = t.includes("APIキー・パスワード・個人情報は書かないでください。");
+
+  // NT02: 保存できない入力
+  const checks = {};
+  await p.eval(`__n.button(__n.create(), "保存する")`);
+  t = await p.text();
+  checks.empty = has(t, "タイトルを入力してください。", "エラー文を入力してください。");
+  await addNote(p, "エラー", { タイトル: "　 ", エラー文: " \n " });
+  t = await p.text();
+  checks.spaces = has(t, "タイトルを入力してください。", "エラー文を入力してください。");
+  await addNote(p, "エラー", { タイトル: "あ".repeat(81), エラー文: "x" });
+  t = await p.text();
+  checks.title81 = has(t, "81 / 80文字", "タイトルは80文字以内で入力してください。");
+  await addNote(p, "エラー", { タイトル: "😀".repeat(81), エラー文: "x".repeat(5001) });
+  t = await p.text();
+  checks.emoji81 = has(t, "81 / 80文字", "5,001 / 5,000文字", "エラー文は5,000文字以内で入力してください。");
+  await addNote(p, "エラー", { タイトル: "t", エラー文: "x", 日付: key(shift(1)) });
+  t = await p.text();
+  checks.tomorrow = t.includes("未来の日付は選べません。");
+  for (const type of ["開発", "学習"]) {
+    await addNote(p, type, { タイトル: "t", 日付: TODAY });
+  }
+  t = await p.text();
+  checks.required = has(t, "学んだ事を入力してください。");
+  const nothingSaved = (await notesRaw(p)) === null;
+  record("NT02", Object.values(checks).every(Boolean) && nothingSaved, `${JSON.stringify(checks)}、保存なし=${nothingSaved}`);
+
+  // NT02 の境界（保存できる側）：80文字、5,000文字、絵文字80個
+  await addNote(p, "学習", { タイトル: "😀".repeat(80), 学んだ事: "y".repeat(5000), 日付: TODAY });
+  const boundary = (await savedNotes(p)).length === 1;
+  await p.eval(`__n.button(__n.article(${JSON.stringify("😀".repeat(80))}), "削除")`);
+  await sleep(50);
+  await p.eval(`__n.button(__n.article(${JSON.stringify("😀".repeat(80))}), "削除する")`);
+  await sleep(150);
+  const removed = (await savedNotes(p)).length === 0;
+  record("NT02", boundary && removed, `😀×80 のタイトルと5,000文字の本文は保存できる=${boundary}`);
+
+  // NT01: 3種類の登録
+  const habitBefore = await p.raw();
+  await addNote(p, "エラー", {
+    タイトル: "モジュールが見つからない",
+    日付: key(shift(-2)),
+    エラー文: "Error: Cannot find module './Foo'\n    at src/app/page.tsx:12:3",
+    原因: "",
+    直し方: "",
+  });
+  await addNote(p, "開発", { タイトル: "一覧画面を作る", 日付: key(shift(-1)), やった事: "一覧を作った", 決めた事: "新しい順", 残った事: "検索を作る" });
+  await addNote(p, "学習", { タイトル: "ＲＥＡＣＴの購読", 日付: TODAY, 学んだ事: "useSyncExternalStore の getSnapshot は同じ値を返す" });
+  const saved = await savedNotes(p);
+  t = await p.text();
+  const order = await p.eval("__n.titles()");
+  const ok01 =
+    saved.length === 3 &&
+    JSON.stringify(saved.map((n) => n.type).sort()) === JSON.stringify(["dev", "error", "learn"]) &&
+    JSON.stringify(order) === JSON.stringify(["ＲＥＡＣＴの購読", "一覧画面を作る", "モジュールが見つからない"]) &&
+    has(t, "未解決", "3件", "保存しました。") &&
+    saved.find((n) => n.type === "error").errorText.includes("\n    at src/");
+  record("NT01", ok01 && emptyMsg && warn, `3種類を保存し新しい順に表示=${JSON.stringify(order)}、直し方が空なら「未解決」、空の一覧の文言=${emptyMsg}、注意書き=${warn}`);
+
+  // NT03・NT04: 絞り込みと検索
+  const search = async (q, type = "すべて") => {
+    await p.eval(`__n.set(document.getElementById("notes-search"), ${JSON.stringify(q)})`);
+    await p.eval(`__n.radio(document.querySelector("section[aria-labelledby=notes-list-heading]"), ${JSON.stringify(type)})`);
+    await sleep(80);
+    return p.eval("__n.titles()");
+  };
+  const r = {
+    part: await search("見つから"),
+    upper: await search("MODULE"),
+    zenkaku: await search("ｒｅａｃｔ"),
+    hankana: await search("ﾓｼﾞｭｰﾙ"),
+    and: await search("module　page.tsx"),
+    andNone: await search("module react"),
+    typeOnly: await search("", "開発"),
+    both: await search("新しい", "開発"),
+    bothNone: await search("新しい", "学習"),
+  };
+  t = await p.text();
+  const noMatch = t.includes("条件に合うノートはありません。");
+  const one = (titles, title) => titles.length === 1 && titles[0] === title;
+  record(
+    "NT04",
+    one(r.part, "モジュールが見つからない") && one(r.upper, "モジュールが見つからない") && one(r.zenkaku, "ＲＥＡＣＴの購読") &&
+      one(r.hankana, "モジュールが見つからない") && one(r.and, "モジュールが見つからない") && r.andNone.length === 0,
+    `部分一致・大文字小文字・全角半角・半角カナ・全角空白のAND：${JSON.stringify({ part: r.part, upper: r.upper, zenkaku: r.zenkaku, hankana: r.hankana, and: r.and, andNone: r.andNone })}`,
+  );
+  record(
+    "NT03",
+    one(r.typeOnly, "一覧画面を作る") && one(r.both, "一覧画面を作る") && r.bothNone.length === 0 && noMatch,
+    `開発のみ=${JSON.stringify(r.typeOnly)}、開発+「新しい」=${JSON.stringify(r.both)}、学習+「新しい」=0件、検索0件の文言=${noMatch}`,
+  );
+  await search("", "すべて");
+
+  // NT05: 編集・削除・削除の取り消し
+  const before = await savedNotes(p);
+  await p.eval(`__n.button(__n.article("一覧画面を作る"), "編集")`);
+  await sleep(80);
+  const art = `__n.article("一覧画面を作る")`;
+  const hasCheckbox = await p.eval(`!!${art}.querySelector("input[type=checkbox]")`);
+  await p.eval(`__n.fill(${art}, "残った事", "検索を作る（AND）")`);
+  await p.eval(`__n.button(${art}, "更新する")`);
+  await sleep(150);
+  const afterEdit = await savedNotes(p);
+  const edited = afterEdit.find((n) => n.title === "一覧画面を作る");
+  const othersSame = canon(afterEdit.filter((n) => n.type !== "dev")) === canon(before.filter((n) => n.type !== "dev"));
+  const editOk = edited.remaining === "検索を作る（AND）" && edited.updatedAt !== edited.createdAt && edited.type === "dev" && othersSame && (await p.text()).includes("更新しました。");
+
+  const rawBeforeCancel = await notesRaw(p);
+  await p.eval(`__n.button(__n.article("ＲＥＡＣＴの購読"), "削除")`);
+  await sleep(50);
+  const confirmShown = (await p.text()).includes("「ＲＥＡＣＴの購読」を削除しますか？");
+  await p.eval(`__n.button(__n.article("ＲＥＡＣＴの購読"), "キャンセル")`);
+  await sleep(80);
+  const cancelSame = (await notesRaw(p)) === rawBeforeCancel && (await p.eval("__n.titles()")).length === 3;
+  await p.eval(`__n.button(__n.article("ＲＥＡＣＴの購読"), "削除")`);
+  await sleep(50);
+  await p.eval(`__n.button(__n.article("ＲＥＡＣＴの購読"), "削除する")`);
+  await sleep(150);
+  const afterDelete = await savedNotes(p);
+  const deleteOk =
+    afterDelete.length === 2 && !afterDelete.some((n) => n.type === "learn") &&
+    canon(afterDelete) === canon(afterEdit.filter((n) => n.type !== "learn"));
+  record("NT05", editOk && confirmShown && cancelSame && deleteOk, `編集は対象だけ変化=${editOk}、確認表示=${confirmShown}、キャンセルで保存文字列が同じ=${cancelSame}、削除は対象だけ=${deleteOk}`);
+
+  // 承認3: 編集画面の「完了」チェック
+  await p.eval(`__n.button(${art}, "編集")`);
+  await sleep(80);
+  await p.eval(`${art}.querySelector("input[type=checkbox]").click(), true`);
+  await sleep(50);
+  const checked = await p.eval(`${art}.querySelector("input[type=checkbox]").checked`);
+  await p.eval(`__n.fill(${art}, "残った事", "検索を作る（OR）")`);
+  await sleep(50);
+  const unchecked = !(await p.eval(`${art}.querySelector("input[type=checkbox]").checked`));
+  await p.eval(`${art}.querySelector("input[type=checkbox]").click(), true`);
+  await p.eval(`__n.button(${art}, "更新する")`);
+  await sleep(150);
+  const devSaved = (await savedNotes(p)).find((n) => n.type === "dev");
+  t = await p.text();
+  record("NT05-完了", hasCheckbox && checked && unchecked && devSaved.remainingDone === true && devSaved.remaining === "検索を作る（OR）" && t.includes("残った事（✓ 完了）"),
+    `編集画面に完了チェック=${hasCheckbox}、残った事の書き換えで外れる=${unchecked}、付け直して保存=${devSaved.remainingDone}`);
+
+  // NT06: 再読み込み
+  const rawBeforeReload = await notesRaw(p);
+  await p.goto(NOTES_URL);
+  await p.waitFor(`!!document.getElementById("note-create-heading")`);
+  await p.eval(NOTES_HELPERS);
+  const titlesAfterReload = await p.eval("__n.titles()");
+  record("NT06", (await notesRaw(p)) === rawBeforeReload && titlesAfterReload.length === 2, `再読み込み後も記録が残る：${JSON.stringify(titlesAfterReload)}`);
+
+  // NT15: restart:v1 は変わらない
+  const habitAfter = await p.raw();
+  await p.goto(BASE);
+  await ready(p);
+  t = await p.text();
+  record("NT15", habitAfter === habitBefore && habitBefore === habit && has(t, "3日", "1回", "75.0%"), `ノート操作の前後で restart:v1 の文字列が完全一致=${habitAfter === habit}、集計 3日/1回/75.0%`);
+  await p.close();
+});
+
+await scenario("notes-failures", async () => {
+  const p = await Page.open();
+  const habit = dataFromPattern("✓○");
+  const existing = JSON.stringify({ schemaVersion: 1, notes: [noteJson({ id: "a", type: "learn", title: "既存", body: "b" })] });
+  await openNotes(p, { notes: existing, habit });
+
+  // NT14: 保存失敗
+  await p.eval("window.__failSet = true");
+  await addNote(p, "エラー", { タイトル: "保存できない", エラー文: "QuotaExceededError" });
+  await p.waitText("ノートを保存できませんでした");
+  const kept = await p.eval(`__n.field(__n.create(), "タイトル").value === "保存できない" && __n.field(__n.create(), "エラー文").value === "QuotaExceededError"`);
+  const same = (await notesRaw(p)) === existing && (await p.eval("__n.titles()")).join() === "既存";
+  await p.eval("window.__failSet = false");
+  record("NT14", kept && same, `保存失敗で入力を保持=${kept}、既存データと表示は変化なし=${same}`);
+
+  // NT14: ノートの破損中も習慣は記録できる
+  await openNotes(p, { notes: "{broken", habit });
+  let t = await p.text();
+  const shownError = t.includes("ノートの保存データが壊れているため、読み込めませんでした。") && !(await p.eval(`!!document.getElementById("note-create-heading")`));
+  await p.goto(BASE);
+  await ready(p);
+  await p.click("今日の習慣を達成した");
+  const recorded = await p.waitText("状態：達成", 2000);
+  const notesKept = (await notesRaw(p)) === "{broken";
+  record("NT14", shownError && recorded && notesKept, `ノート破損時はエラー表示=${shownError}、習慣は記録できる=${recorded}、破損データは消さない=${notesKept}`);
+
+  // 習慣の破損中もノートは使える
+  await openNotes(p, { notes: null, habit: "{broken" });
+  await addNote(p, "学習", { タイトル: "習慣が壊れていても", 学んだ事: "ノートは保存できる" });
+  const notesOk = (await savedNotes(p)).length === 1 && (await p.raw()) === "{broken";
+  record("NT14", notesOk, `習慣の保存データが壊れていてもノートを保存できる=${notesOk}、習慣データは変化なし`);
+  await p.close();
+});
+
+await scenario("notes-date-follow", async () => {
+  const p = await Page.open([CLOCK_PATCH]);
+  await openNotes(p);
+  const dateValue = () => p.eval(`__n.field(__n.create(), "日付").value`);
+  const first = await dateValue();
+  await p.eval(`window.__clockOffset += 86400000, document.dispatchEvent(new Event("visibilitychange")), true`);
+  await sleep(150);
+  const followed = await dateValue();
+  await p.eval(`__n.fill(__n.create(), "日付", ${JSON.stringify(key(shift(-3)))})`);
+  await p.eval(`window.__clockOffset += 86400000, document.dispatchEvent(new Event("visibilitychange")), true`);
+  await sleep(150);
+  const keptDate = await dateValue();
+  record(
+    "NT02-日付",
+    first === TODAY && followed === key(shift(1)) && keptDate === key(shift(-3)),
+    `初期値=${first}、日付が変わると今日へ更新=${followed}、本人が変えた日付は残る=${keptDate}`,
+  );
+  await p.close();
+});
+
+await scenario("notes-navigation", async () => {
+  const p = await Page.open();
+  const existing = JSON.stringify({ schemaVersion: 1, notes: [noteJson({ id: "a", type: "learn", title: "既存", body: "b" })] });
+  await openNotes(p, { notes: existing });
+  await p.eval(`__n.fill(__n.create(), "タイトル", "入力途中")`);
+  await p.eval(`__n.button(__n.article("既存"), "削除")`);
+  await sleep(50);
+  // アプリ内リンクで / へ移動し、ブラウザの「戻る」で /notes に戻る
+  await p.eval(`[...document.querySelectorAll("a")].find((a) => a.getAttribute("href") === "/").click(), true`);
+  await p.waitFor(`!!document.getElementById("setup-heading") || !!document.getElementById("today-heading")`);
+  await p.eval("history.back(), true");
+  await p.waitFor(`!!document.getElementById("note-create-heading")`);
+  await sleep(150);
+  await p.eval(NOTES_HELPERS);
+  const kept = await p.eval(`__n.field(__n.create(), "タイトル").value`);
+  const confirmOpen = (await p.text()).includes("を削除しますか？");
+  record("NT-移動", kept === "入力途中" && !confirmOpen, `画面移動後も入力途中の内容を保持=${kept === "入力途中"}、削除の確認は閉じる=${!confirmOpen}`);
+  await p.close();
+});
+
+await scenario("notes-responsive", async () => {
+  const p = await Page.open();
+  const longError = "Error:" + "x".repeat(600) + "/src/very/long/path/without/spaces/" + "y".repeat(400);
+  const notes = JSON.stringify({
+    schemaVersion: 1,
+    notes: [
+      noteJson({ id: "e", type: "error", title: "長いエラー" + "長".repeat(75), errorText: longError, cause: "z".repeat(300), fix: "" }),
+      noteJson({ id: "d", type: "dev", title: "開発", done: "d", decided: "", remaining: "r".repeat(300), remainingDone: true }),
+    ],
+  });
+  await openNotes(p, { notes });
+  await p.eval(`__n.fill(__n.create(), "エラー文", ${JSON.stringify(longError)})`);
+  await p.eval(`__n.button(__n.article("開発"), "編集")`);
+  const issues = [];
+  for (const w of [320, 390, 768, 1280]) {
+    await p.viewport(w);
+    await sleep(150);
+    const m = await p.eval(`(() => {
+      const vw = document.documentElement.clientWidth;
+      const overflowX = document.documentElement.scrollWidth > vw;
+      const outside = [...document.querySelectorAll("main *")].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && (r.right > vw + 1 || r.left < -1); }).length;
+      const smallButtons = [...document.querySelectorAll("button, main label:has(input[type=radio]), main label:has(input[type=checkbox]), main a")].filter((b) => b.getBoundingClientRect().height < 48).length;
+      const clipped = [...document.querySelectorAll("dd, h4, p")].filter((e) => e.scrollWidth > e.clientWidth + 1).length;
+      return { vw, overflowX, outside, smallButtons, clipped };
+    })()`);
+    if (m.overflowX || m.outside || m.smallButtons || m.clipped) issues.push(`${w}px ${JSON.stringify(m)}`);
+    await p.shot(`notes-${w}`);
+  }
+  record("NT17", issues.length === 0, issues.length ? issues.join(" / ") : "320/390/768/1280px で横スクロール・はみ出し・48px 未満の操作部品なし（空白のない長いエラー文・編集中のフォームを含む）");
+  await p.close();
+});
+
 // ---- 未実施の記録（ブラウザでは確認していない項目を明示する） ----
 const NOT_RUN = [
   ["T15", "ブラウザ未実施（暦日差は Vitest で確認）"],
@@ -594,6 +938,7 @@ const NOT_RUN = [
   ["T27-VoiceOver", "未実施（読み上げソフトでの実機確認）"],
   ["T26-実機", "未実施（スマートフォン実機での操作確認）"],
   ["T33-公開URL", "未実施（公開URLでの実ネットワーク計測。デプロイ未承認のため）"],
+  ["NT18", "未実施（iPhone 実機での確認。デプロイ後にご本人が操作）"],
 ];
 for (const [id, detail] of NOT_RUN) {
   results.push({ id, pass: null, detail });
