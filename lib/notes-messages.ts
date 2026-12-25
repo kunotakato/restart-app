@@ -82,3 +82,10 @@ export const NOTES_LOAD_ERROR_GUIDANCE =
 export function notesRetryStillFailingMessage(attempts: number): string {
   return `もう一度読み込みましたが、まだ読み込めませんでした（${attempts}回目）。`;
 }
+
+export const SIMILAR_ERRORS_HEADING = "似たエラーの過去の記録";
+export const SIMILAR_ERRORS_CAUTION = "文字の並びが似ている記録です。同じエラーとは限りません。";
+
+export function similarScoreText(score: number): string {
+  return `似ている度合い ${Math.round(score * 100)}%`;
+}

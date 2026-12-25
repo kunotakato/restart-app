@@ -8,6 +8,8 @@ import {
   noteFieldErrorMessage,
 } from "@/lib/notes-messages";
 import { countCodePoints } from "@/lib/records";
+import type { SimilarError } from "@/lib/similar-errors";
+import { SimilarErrors } from "@/components/notes/SimilarErrors";
 import type { NoteDraft, NoteTextField, NoteType } from "@/types/notes";
 import type { DayKey } from "@/types/restart";
 
@@ -25,6 +27,8 @@ type Props = {
   date: DayKey | string;
   today: DayKey;
   errors: NoteErrors;
+  /** 似た過去のエラー（エラー文の下に自動で表示する） */
+  similar?: SimilarError[];
   onType?: (type: NoteType) => void;
   onTitle: (value: string) => void;
   onDate: (value: string) => void;
@@ -52,7 +56,7 @@ function Counter({ id, length, max }: { id: string; length: number; max: number 
 
 /** 登録・編集の共通フォーム。表示だけを担い、検証と保存は呼び出し元（hooks/useNotes）が行う */
 export function NoteForm(props: Props) {
-  const { mode, draft, date, today, errors, onType, onTitle, onDate, onText, onRemainingDone, onSubmit, onCancel } = props;
+  const { mode, draft, date, today, errors, similar, onType, onTitle, onDate, onText, onRemainingDone, onSubmit, onCancel } = props;
   const uid = useId();
   const id = (name: string) => `${uid}-${name}`;
   const titleLength = countCodePoints(draft.title.trim());
@@ -153,6 +157,7 @@ export function NoteForm(props: Props) {
             />
             <Counter id={id(`${field}-count`)} length={countCodePoints(draft[field])} max={NOTE_TEXT_MAX} />
             <FieldError id={id(`${field}-error`)} message={error(field)} />
+            {field === "errorText" && similar && <SimilarErrors id={id("similar")} similar={similar} />}
           </div>
         );
       })}

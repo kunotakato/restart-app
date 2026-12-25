@@ -61,6 +61,7 @@ export function NoteItem({ note, state }: { note: Note; state: Ready }) {
               date={edit.draft.date ?? ""}
               today={state.today}
               errors={edit.errors}
+              similar={edit.similar}
               onTitle={edit.setTitle}
               onDate={edit.setDate}
               onText={edit.setText}

@@ -1,12 +1,14 @@
 "use client";
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { getServerTodaySnapshot, getTodaySnapshot, subscribeToday } from "@/lib/clock";
 import {
   draftFromNote,
   effectiveDate,
   emptyDraft,
   EMPTY_NOTES,
+  isBlank,
   newNoteId,
   setDraftText,
   sortNotes,
@@ -16,6 +18,7 @@ import {
 import { performAddNote, performDeleteNote, performEditNote, type NoteOutcome } from "@/lib/notes-actions";
 import type { NotesNoticeKind } from "@/lib/notes-messages";
 import { filterNotes, type NoteTypeFilter } from "@/lib/notes-search";
+import { buildErrorIndex, findSimilarErrors, SIMILAR_DEBOUNCE_MS, type SimilarError } from "@/lib/similar-errors";
 import {
   getNotesSnapshot,
   getNotesStorage,
@@ -54,6 +57,8 @@ export type NotesState =
         draft: NoteDraft;
         date: DayKey;
         errors: NoteErrors;
+        /** 似た過去のエラー（種類がエラーのときだけ。入力が止まって約300ms後に更新） */
+        similar: SimilarError[];
         setType: (type: NoteType) => void;
         submit: () => void;
       };
@@ -62,6 +67,7 @@ export type NotesState =
             id: string;
             draft: NoteDraft;
             errors: NoteErrors;
+            similar: SimilarError[];
             setRemainingDone: (value: boolean) => void;
             save: () => void;
             cancel: () => void;
@@ -103,6 +109,23 @@ export function useNotes(): NotesState {
 
   const sorted = useMemo(() => (load.status === "ready" ? sortNotes(load.data.notes) : []), [load]);
   const visible = useMemo(() => filterNotes(sorted, typeFilter, query), [sorted, typeFilter, query]);
+
+  // N-06 似たエラーの自動表示。入力が止まってから判定し、編集中の記録自身は除く
+  const errorIndex = useMemo(() => buildErrorIndex(sorted), [sorted]);
+  const createErrorText = draft.type === "error" ? draft.errorText : "";
+  const settledCreateText = useDebouncedValue(createErrorText, SIMILAR_DEBOUNCE_MS);
+  // 編集は「記録のID + 改行 + エラー文」で待つ（別の記録の編集に切り替えた直後に、前の文で判定しないように）
+  const editKey = editing && editing.draft.type === "error" ? `${editing.id}\n${editing.draft.errorText}` : "";
+  const settledEditKey = useDebouncedValue(editKey, SIMILAR_DEBOUNCE_MS);
+  const createSimilar = useMemo(
+    () => (isBlank(createErrorText) ? [] : findSimilarErrors(settledCreateText, errorIndex)),
+    [createErrorText, settledCreateText, errorIndex],
+  );
+  const editSimilar = useMemo(() => {
+    if (!editing || isBlank(editKey) || !settledEditKey.startsWith(`${editing.id}\n`)) return [];
+    if (isBlank(editing.draft.errorText)) return [];
+    return findSimilarErrors(settledEditKey.slice(editing.id.length + 1), errorIndex, editing.id);
+  }, [editing, editKey, settledEditKey, errorIndex]);
 
   if (load.status === "loading" || today === null) return { phase: "loading" };
 
@@ -162,6 +185,7 @@ export function useNotes(): NotesState {
       draft,
       date: effectiveDate(draft, today),
       errors,
+      similar: createSimilar,
       setType: (type) => {
         setDraft((d) => ({ ...d, type }));
         setErrors({});
@@ -200,6 +224,7 @@ export function useNotes(): NotesState {
             id: editing.id,
             draft: editing.draft,
             errors: editing.errors,
+            similar: editSimilar,
             setTitle: (value) =>
               setEditing((s) => s && { ...s, draft: { ...s.draft, title: value }, errors: withoutError(s.errors, "title") }),
             setDate: (value) =>

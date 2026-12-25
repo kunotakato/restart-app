@@ -890,6 +890,71 @@ await scenario("notes-navigation", async () => {
   await p.close();
 });
 
+await scenario("notes-similar", async () => {
+  const p = await Page.open();
+  const mod = (i, path) => `Error: Cannot find module './${path}'\n    at Object.<anonymous> (src/m${i}/page.tsx:${i * 10}:3)`;
+  const notes = JSON.stringify({
+    schemaVersion: 1,
+    notes: [
+      noteJson({ id: "m1", type: "error", title: "モジュール1", date: key(shift(-1)), errorText: mod(1, "Foo"), cause: "", fix: "import のパスを直した" }),
+      noteJson({ id: "m2", type: "error", title: "モジュール2", date: key(shift(-2)), errorText: mod(2, "Bar"), cause: "", fix: "" }),
+      noteJson({ id: "m3", type: "error", title: "モジュール3", date: key(shift(-3)), errorText: mod(3, "lib/x"), cause: "", fix: "npm install した" }),
+      noteJson({ id: "m4", type: "error", title: "モジュール4", date: key(shift(-4)), errorText: mod(4, "y"), cause: "", fix: "名前を直した" }),
+      noteJson({ id: "t1", type: "error", title: "map のエラー", date: key(shift(-5)), errorText: "TypeError: Cannot read properties of undefined (reading 'map')", cause: "", fix: "初期値を [] にした" }),
+      noteJson({ id: "d1", type: "dev", title: "開発の記録", date: key(shift(-1)), done: mod(9, "Dev"), decided: "", remaining: "", remainingDone: false }),
+    ],
+  });
+  await openNotes(p, { notes });
+  const SECTION = `section[aria-label="似たエラーの過去の記録"]`;
+  const shown = (scope) => p.eval(`(() => { const s = ${scope}.querySelector(${JSON.stringify(SECTION)}); return s ? [...s.querySelectorAll("li")].map((li) => li.querySelector("p").textContent + "|" + li.lastElementChild.textContent) : null; })()`);
+
+  // NT07: ボタンを押さずに、入力が止まると表示される
+  await p.eval(`__n.fill(__n.create(), "エラー文", ${JSON.stringify(mod(7, "components/NewThing"))})`);
+  const immediately = await shown("__n.create()");
+  await p.waitFor(`!!__n.create().querySelector(${JSON.stringify(SECTION)})`, 3000);
+  const list = await shown("__n.create()");
+  await p.shot("notes-similar-390");
+  const titles = (list ?? []).map((x) => x.split("|")[0]);
+  const ok07 =
+    immediately === null && list?.length === 3 && JSON.stringify(titles) === JSON.stringify(["モジュール1", "モジュール2", "モジュール3"]) &&
+    list[0].endsWith("|import のパスを直した") && list[1].endsWith("|未解決");
+  record("NT07", ok07, `入力直後=${JSON.stringify(immediately)}、約300ms後に最大3件=${JSON.stringify(list)}（ボタン操作なし、開発の記録は対象外）`);
+
+  // NT07: 編集中の記録自身は除く
+  await p.eval(`__n.button(__n.article("モジュール1"), "編集")`);
+  await p.waitFor(`!!__n.article("モジュール1").querySelector(${JSON.stringify(SECTION)})`, 3000);
+  const inEdit = ((await shown(`__n.article("モジュール1")`)) ?? []).map((x) => x.split("|")[0]);
+  await p.eval(`__n.button(__n.article("モジュール1"), "キャンセル")`);
+  record("NT07", inEdit.length === 3 && !inEdit.includes("モジュール1"), `編集中は自身を除く：${JSON.stringify(inEdit)}`);
+
+  // NT08: 無関係なエラー・短すぎる文は表示しない
+  const after = async (text) => {
+    await p.eval(`__n.fill(__n.create(), "エラー文", ${JSON.stringify(text)})`);
+    await sleep(700);
+    return shown("__n.create()");
+  };
+  const unrelated = await after("npm ERR! code ERESOLVE\nnpm ERR! unable to resolve dependency tree");
+  const short = await after("Error: x");
+  const mapErr = await after("TypeError: Cannot read properties of undefined (reading 'length')");
+  record(
+    "NT08",
+    unrelated === null && short === null && mapErr?.length === 1,
+    `無関係=${JSON.stringify(unrelated)}、短い文=${JSON.stringify(short)}（比較用に似た文では表示=${JSON.stringify(mapErr)}）`,
+  );
+
+  // 保存した直後に、保存した記録自身が似たエラーとして出ない
+  await p.eval(`__n.fill(__n.create(), "タイトル", "新しいエラー")`);
+  await p.eval(`__n.fill(__n.create(), "エラー文", ${JSON.stringify(mod(8, "Saved"))})`);
+  await sleep(500);
+  await p.eval(`__n.button(__n.create(), "保存する")`);
+  await sleep(50);
+  const right = await shown("__n.create()");
+  await sleep(500);
+  const later = await shown("__n.create()");
+  record("NT07", right === null && later === null && (await savedNotes(p)).length === 7, `保存後はエラー文が空になり、表示も消える（直後=${JSON.stringify(right)}、500ms後=${JSON.stringify(later)}）`);
+  await p.close();
+});
+
 await scenario("notes-responsive", async () => {
   const p = await Page.open();
   const longError = "Error:" + "x".repeat(600) + "/src/very/long/path/without/spaces/" + "y".repeat(400);

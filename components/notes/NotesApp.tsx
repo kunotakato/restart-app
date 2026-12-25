@@ -65,6 +65,7 @@ export function NotesApp() {
                 date={state.create.date}
                 today={state.today}
                 errors={state.create.errors}
+                similar={state.create.similar}
                 onType={state.create.setType}
                 onTitle={state.create.setTitle}
                 onDate={state.create.setDate}
