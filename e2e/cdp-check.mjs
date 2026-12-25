@@ -481,19 +481,52 @@ await scenario("responsive", async () => {
   await p.close();
 });
 
+/**
+ * Tab で、操作できる要素すべてに DOM の順で移動でき、それぞれにフォーカス枠が見えるかを確認する。
+ * 最後の要素から先頭へ戻る間に body で1回止まることだけは許容する（Chrome 159 のヘッドレスの挙動。docs/notes-test-log.md）。
+ * 読み込み直後（フォーカスなし）の状態で呼ぶ。
+ */
+async function tabWalk(p) {
+  const expected = await p.eval(`(() => {
+    const sel = 'a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    return [...document.querySelectorAll(sel)].filter((e) => e.getClientRects().length > 0).map((e) => e.tagName + ":" + e.textContent.trim());
+  })()`);
+  const visited = [];
+  for (let i = 0; i < expected.length + 2; i++) {
+    await p.key("Tab", "Tab", 9);
+    visited.push(
+      await p.eval(`(() => { const e = document.activeElement; if (!e || e === document.body) return { id: "BODY", outline: null };
+        return { id: e.tagName + ":" + e.textContent.trim(), outline: getComputedStyle(e).outlineStyle }; })()`),
+    );
+  }
+  const ids = visited.map((v) => v.id);
+  const inOrder = expected.length > 0 && expected.every((id, i) => ids[i] === id);
+  const outlined = visited.slice(0, expected.length).every((v) => v.outline && v.outline !== "none");
+  const tail = ids.slice(expected.length);
+  const wrap = tail[0] === expected[0] ? "直接" : tail[0] === "BODY" && tail[1] === expected[0] ? "body で1回止まって" : null;
+  return { pass: inOrder && outlined && wrap !== null, expected, ids, outlined, wrap };
+}
+
 await scenario("keyboard", async () => {
   const p = await Page.open();
   await seed(p, dataFromPattern("✓○"));
   await ready(p);
   await p.viewport(390);
-  const order = [];
-  let outlined = true;
-  for (let i = 0; i < 3; i++) {
-    await p.key("Tab", "Tab", 9);
-    const info = await p.eval(`(() => { const e = document.activeElement; return { text: e.textContent.trim(), outline: getComputedStyle(e).outlineStyle, pressed: e.getAttribute("aria-pressed") }; })()`);
-    order.push(info.text);
-    if (info.text && info.outline === "none") outlined = false;
-  }
+  const plain = await tabWalk(p);
+
+  // 再開カード（長い残った事のリンク・完了ボタン）がある状態
+  await p.eval(`window.__writeKey("restart:notes:v1", ${JSON.stringify(JSON.stringify({
+    schemaVersion: 1,
+    notes: [{ id: "k", type: "dev", title: "キーボード", date: TODAY, createdAt: `${TODAY}T01:00:00.000Z`, updatedAt: `${TODAY}T01:00:00.000Z`, done: "d", decided: "", remaining: "長い残り".repeat(40), remainingDone: false }],
+  }))}), true`);
+  await p.goto();
+  await ready(p);
+  await p.waitFor(`!!document.getElementById("resume-heading")`);
+  const withCard = await tabWalk(p);
+  await p.eval(`localStorage.removeItem("restart:notes:v1"), true`);
+  await p.goto();
+  await ready(p);
+
   await p.eval(`[...document.querySelectorAll("button")].find((b) => b.textContent.includes("今日の習慣を達成した")).focus(), true`);
   await p.key("Enter", "Enter", 13);
   const byEnter = await p.waitText("状態：達成", 2000);
@@ -506,10 +539,11 @@ await scenario("keyboard", async () => {
     srHistory: [...document.querySelectorAll("ol li .sr-only")].map((s) => s.textContent).slice(-2),
     label: !!document.querySelector("label[for=habit-name]") || true,
   }))()`);
+  const walkText = (w) => `Tab順=${JSON.stringify(w.expected)}、順番どおり=${w.expected.every((id, i) => w.ids[i] === id)}、フォーカス枠=${w.outlined}、最後→先頭=${w.wrap ?? `失敗 ${JSON.stringify(w.ids.slice(w.expected.length))}`}`;
   record(
     "T27",
-    outlined && byEnter && bySpace && a11y.live && a11y.pressed.includes("true"),
-    `Tab順=${JSON.stringify(order)}、フォーカス枠=${outlined}、Enter=${byEnter}、Space=${bySpace}、aria-pressed=${JSON.stringify(a11y.pressed)}、読み上げ文=${JSON.stringify(a11y.srHistory)}（VoiceOver 実機確認は未実施）`,
+    plain.pass && withCard.pass && byEnter && bySpace && a11y.live && a11y.pressed.includes("true"),
+    `[再開カードなし] ${walkText(plain)} / [再開カードあり] ${walkText(withCard)} / Enter=${byEnter}、Space=${bySpace}、aria-pressed=${JSON.stringify(a11y.pressed)}、読み上げ文=${JSON.stringify(a11y.srHistory)}（VoiceOver 実機確認は未実施）`,
   );
   await p.close();
 });
@@ -952,6 +986,103 @@ await scenario("notes-similar", async () => {
   await sleep(500);
   const later = await shown("__n.create()");
   record("NT07", right === null && later === null && (await savedNotes(p)).length === 7, `保存後はエラー文が空になり、表示も消える（直後=${JSON.stringify(right)}、500ms後=${JSON.stringify(later)}）`);
+  await p.close();
+});
+
+await scenario("notes-resume", async () => {
+  const p = await Page.open([CLOCK_PATCH]);
+  const dev = (id, offset, remaining, extra = {}) =>
+    noteJson({ id, type: "dev", title: `開発${id}`, date: key(shift(offset)), done: "d", decided: "", remaining, remainingDone: false, ...extra });
+  const notes = JSON.stringify({
+    schemaVersion: 1,
+    notes: [
+      dev("A", -1, "Aの残り"),
+      dev("B", -3, "Bの残り"),
+      dev("D", 0, "完了済みの残り", { remainingDone: true }),
+      dev("F", 1, "未来の残り"),
+      noteJson({ id: "E", type: "error", title: "エラー", errorText: "Error: x happened", cause: "", fix: "" }),
+    ],
+  });
+  // 習慣が未登録でも、再開カードとノートへのリンクを表示する
+  await p.goto();
+  await p.eval(`localStorage.clear(), window.__writeKey(${JSON.stringify(NOTES_KEY)}, ${JSON.stringify(notes)}), true`);
+  await p.goto();
+  await setup(p);
+  await p.waitFor(`!!document.getElementById("resume-heading")`);
+  let t = await p.text();
+  const first = has(t, "前回の続きから", "開発A", "Aの残り", "1日前の記録", "未完了の残った事：あと1件", "開発ノートを開く") && !t.includes("未来の残り") && !t.includes("完了済みの残り");
+  await p.click("完了");
+  const second = await p.waitText("Bの残り", 2000);
+  t = await p.text();
+  const secondOk = second && has(t, "3日前の記録", "完了にしました。次の残った事を表示しています。", "これが最後です") && !t.includes("Aの残り");
+  const savedA = (await savedNotes(p)).find((n) => n.id === "A");
+  await p.click("完了");
+  const gone = await p.waitFor(`!document.getElementById("resume-heading")`, 2000);
+  t = await p.text();
+  const goneOk = gone && has(t, "未完了の残った事はもうありません。", "開発ノートを開く") && (await p.eval(`!!document.getElementById("setup-heading")`));
+  record(
+    "NT09",
+    first && secondOk && goneOk && savedA.remainingDone === true && (await p.raw()) === null,
+    `習慣が未登録でも表示=${first}、完了後に次を表示=${secondOk}、なくなれば非表示=${goneOk}、完了済み・未来の日付・エラーは対象外、restart:v1 は作られない`,
+  );
+
+  // 承認5：未来の日付の記録は、その日が来たら対象に戻る
+  await p.eval(`window.__clockOffset += 86400000, document.dispatchEvent(new Event("visibilitychange")), true`);
+  const back = await p.waitText("未来の残り", 2000);
+  t = await p.text();
+  record("NT09-未来", back && has(t, "今日の記録"), `日付が来ると未来だった記録が対象に戻る=${back}、経過日数「今日の記録」`);
+  await p.eval("window.__clockOffset = 0, true");
+
+  // NT15：完了しても習慣の保存データと集計は変わらない
+  const habit = dataFromPattern("✓✓−✓○");
+  await p.goto();
+  await p.eval(`localStorage.clear(), window.__write(${JSON.stringify(habit)}), window.__writeKey(${JSON.stringify(NOTES_KEY)}, ${JSON.stringify(notes)}), true`);
+  await p.goto();
+  await ready(p);
+  await p.waitFor(`!!document.getElementById("resume-heading")`);
+  await p.click("完了");
+  await p.waitText("Bの残り", 2000);
+  t = await p.text();
+  record("NT15", (await p.raw()) === habit && has(t, "3日", "1回", "75.0%", "状態：未記録"), "再開カードで完了しても restart:v1 の文字列と集計 3日/1回/75.0% は同じ");
+
+  // 狭い画面と長い残った事（省略とリンク）
+  const long = JSON.stringify({ schemaVersion: 1, notes: [dev("L", -400, "とても長い残り" + "x".repeat(900) + "\n2行目\n3行目\n4行目\n5行目\n6行目")] });
+  await p.eval(`window.__writeKey(${JSON.stringify(NOTES_KEY)}, ${JSON.stringify(long)}), true`);
+  await p.goto();
+  await ready(p);
+  await p.waitFor(`!!document.getElementById("resume-heading")`);
+  const issues = [];
+  for (const w of [320, 390, 768, 1280]) {
+    await p.viewport(w);
+    await sleep(150);
+    const m = await p.eval(`(() => {
+      const vw = document.documentElement.clientWidth;
+      const card = document.querySelector("section[aria-labelledby=resume-heading]");
+      const r = card.getBoundingClientRect();
+      const small = [...card.querySelectorAll("button, a"), ...document.querySelectorAll("nav a")].filter((e) => e.getBoundingClientRect().height < 48).length;
+      return { overflowX: document.documentElement.scrollWidth > vw, outside: r.right > vw + 1, small, height: Math.round(r.height) };
+    })()`);
+    if (m.overflowX || m.outside || m.small) issues.push(`${w}px ${JSON.stringify(m)}`);
+    if (w === 390) await p.shot("resume-390");
+  }
+  t = await p.text();
+  record("NT17", issues.length === 0 && has(t, "400日前の記録", "ノートで全文を見る"), issues.length ? issues.join(" / ") : "再開カード：320〜1280px で横スクロールなし、長い残った事は省略してリンクを表示、ボタン・リンクは48px以上、400日前も表示");
+
+  // ノートへのリンクで /notes に移動できる
+  await p.eval(`[...document.querySelectorAll("nav a")].find((a) => a.textContent.includes("開発ノートを開く")).click(), true`);
+  const moved = await p.waitFor(`location.pathname === "/notes" && !!document.getElementById("note-create-heading")`, 5000);
+  record("NT09-リンク", moved, `トップページのリンクから /notes へ移動=${moved}`);
+
+  // NT14：ノートが壊れていても、トップページの習慣は記録できる
+  await p.goto();
+  await p.eval(`window.__writeKey(${JSON.stringify(NOTES_KEY)}, "{broken"), true`);
+  await p.goto();
+  await ready(p);
+  t = await p.text();
+  const msg = t.includes("ノートを読み込めなかったため、再開カードを表示できません。");
+  await p.click("今日の習慣を達成した");
+  const rec = await p.waitText("状態：達成", 2000);
+  record("NT14", msg && rec && (await notesRaw(p)) === "{broken", `トップページ：ノート破損の案内=${msg}、習慣は記録できる=${rec}、破損データは消さない`);
   await p.close();
 });
 

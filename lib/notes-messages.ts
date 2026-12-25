@@ -89,3 +89,27 @@ export const SIMILAR_ERRORS_CAUTION = "文字の並びが似ている記録で�
 export function similarScoreText(score: number): string {
   return `似ている度合い ${Math.round(score * 100)}%`;
 }
+
+// ---- 再開カード（トップページ） ----
+export const RESUME_HEADING = "前回の続きから";
+export const RESUME_COMPLETE_BUTTON = "完了";
+export const RESUME_FULL_TEXT_LINK = "ノートで全文を見る";
+export const NOTES_OPEN_LINK = "開発ノートを開く →";
+export const RESUME_NOTES_ERROR = "ノートを読み込めなかったため、再開カードを表示できません。ノートの画面で確認してください。";
+
+export function elapsedDaysText(days: number): string {
+  return days === 0 ? "今日の記録" : `${days}日前の記録`;
+}
+
+export function resumePendingText(count: number): string {
+  return count > 1 ? `未完了の残った事：あと${count - 1}件` : "未完了の残った事：これが最後です";
+}
+
+export const RESUME_NOTICE_MESSAGES = {
+  completedNext: "完了にしました。次の残った事を表示しています。",
+  completedLast: "完了にしました。未完了の残った事はもうありません。",
+  saveFailed: "完了にできませんでした。記録はそのまま残しています。もう一度お試しください。",
+  conflict: "別のタブでノートが変更されました。最新の内容を表示しています。もう一度操作してください。",
+} as const;
+
+export type ResumeNoticeKind = keyof typeof RESUME_NOTICE_MESSAGES;

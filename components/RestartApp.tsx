@@ -5,6 +5,7 @@ import { Header } from "@/components/Header";
 import { HabitCard } from "@/components/HabitCard";
 import { HabitSetup } from "@/components/HabitSetup";
 import { LoadError } from "@/components/LoadError";
+import { ResumeSection } from "@/components/notes/ResumeSection";
 import { RestartMessage } from "@/components/RestartMessage";
 import { StatsDashboard } from "@/components/StatsDashboard";
 import { StatusNotice } from "@/components/StatusNotice";
@@ -17,6 +18,7 @@ export function RestartApp() {
   return (
     <main className="mx-auto w-full max-w-5xl px-4 py-6">
       <Header />
+      <ResumeSection />
       <div className="mt-6">
         {state.phase === "loading" && (
           <p role="status" className="rounded-2xl bg-card p-4 text-muted">

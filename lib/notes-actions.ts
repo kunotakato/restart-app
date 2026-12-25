@@ -8,6 +8,7 @@ import {
   type NoteErrors,
 } from "@/lib/notes";
 import { saveNotesData, type NotesSaveResult } from "@/lib/notes-storage";
+import { completeRemaining } from "@/lib/resume";
 import type { StorageLike } from "@/lib/storage";
 import type { NoteDraft, NotesData } from "@/types/notes";
 import type { DayKey } from "@/types/restart";
@@ -57,4 +58,17 @@ export function performDeleteNote(params: SaveContext & { id: string }): NoteOut
   const { data, raw, getStorage, id } = params;
   if (!data.notes.some((n) => n.id === id)) return { kind: "conflict" };
   return fromSave(saveNotesData(getStorage, removeNote(data, id), raw));
+}
+
+/**
+ * 再開カードの「完了」。対象が表示中のデータにない、または既に完了・書き換え済みなら、
+ * 別タブの変更として扱い保存しない（表示中の「残った事」と違うものを完了にしない）。
+ */
+export function performCompleteRemaining(
+  params: SaveContext & { id: string; remaining: string; nowIso: string },
+): NoteOutcome {
+  const { data, raw, getStorage, id, remaining, nowIso } = params;
+  const note = data.notes.find((n) => n.id === id);
+  if (!note || note.type !== "dev" || note.remainingDone || note.remaining !== remaining) return { kind: "conflict" };
+  return fromSave(saveNotesData(getStorage, replaceNote(data, completeRemaining(note, nowIso)), raw));
 }
