@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 MVP（F-01〜F-13）は実装済み。仕様の基準は `requirements.md`（原本・変更しない）と、Plan Mode で承認された `docs/requirements-addendum.md`（Q1〜Q8、T31〜T36 など。原本と異なる点は追補が優先）。
 
-開発ノート（年末年始チャレンジ 段階3、N-01〜N-09）は `feature/dev-notes` ブランチで実装済み・未 push・未デプロイ。仕様は `docs/requirements-notes.md`、実装計画と承認内容は `docs/plan-notes.md`（**食い違う場合は plan-notes.md の「承認内容」が優先**）。テスト結果と未実施項目は `docs/test-report.md`（段階ごとの経過は `docs/notes-test-log.md`）。改善候補は `docs/backlog.md`（未実装）。
+開発ノート（年末年始チャレンジ 段階3、N-01〜N-09）は実装済みで、main に取り込み本番公開済み（2026-12-25、コミット a590ad6）。iPhone 実機での確認（NT18）は未実施。仕様は `docs/requirements-notes.md`、実装計画と承認内容は `docs/plan-notes.md`（**食い違う場合は plan-notes.md の「承認内容」が優先**）。テスト結果と未実施項目は `docs/test-report.md`（段階ごとの経過は `docs/notes-test-log.md`）。改善候補は `docs/backlog.md`（未実装）。
 
 ## コマンド
 
@@ -24,6 +24,7 @@ npm run test:e2e     # ヘッドレス Chrome でのブラウザ確認（e2e/run
 - `test:e2e` は本番ビルド→ `next start -H 127.0.0.1 -p 3100` →一時プロファイルのヘッドレス Chrome（デバッグポートも 127.0.0.1）で `e2e/cdp-check.mjs` を実行する。結果は `e2e-results/<日時>/`（Git 管理外）。Chrome の場所は `CHROME`、ポートは `APP_PORT` で変更できる。ポート 3100 が使用中なら中止する。
 - 日付の切り替わりの確認は、ページ内でテスト用の時計（`Date` の置き換え）を使う。端末のシステム時刻は変更しない。
 - 手動確認やブラウザ確認ができなかった項目は「未実施」と記録し、合格扱いにしない。
+- 公開URLに向けてブラウザ確認を実行すると、大量アクセスで Vercel のセキュリティチェックポイント（`/` が 403、`x-vercel-mitigated: challenge`）が出ることがある（2026-12-25）。公開URLへの自動確認は回数を抑え、チェックポイントが出たら再実行を控えてユーザーに報告する。
 - T27（キーボード）は、表示中の操作できる要素すべてに Tab で順番どおり移動でき、フォーカス枠が見えることを確認する。Chrome 159 のヘッドレスは最後の要素の次に一度 `body` に止まるため、そこだけ許容している（`docs/test-report.md`）。
 - ブラウザ確認のテスト用パッチ：`__failSet`（setItem を常に失敗）、`__failSetCalls = [2]`（設定後2回目の setItem だけ失敗）、`__failRemove`、`__rawKey(key)`・`__writeKey(key, value)`（キー指定の読み書き）。バックアップの確認は `DOM.setFileInputFiles` と `Page.setDownloadBehavior` で実際のファイルを使う。
 - Vitest の比較では、ノートの保存文字列はアプリの保存形式（読み込み時に作り直す項目の並び）にそろえる。テスト用データの項目の並びは保存形式と違うことがある。
@@ -43,7 +44,7 @@ npm run test:e2e     # ヘッドレス Chrome でのブラウザ確認（e2e/run
 
 RE:START「継続より、再開する力。」— 1習慣・1日1記録の習慣アプリ。達成日数と再開回数を可視化する。あわせて、途切れても前回の続きから再開できる開発ノートを持つ。
 
-Next.js App Router / TypeScript / Tailwind CSS、保存はlocalStorageのみ、Vercel で公開（https://restart-app-opal.vercel.app/、開発ノートは未デプロイ）。URL は2つ：
+Next.js App Router / TypeScript / Tailwind CSS、保存はlocalStorageのみ、Vercel で公開（https://restart-app-opal.vercel.app/。main への push で本番、ほかのブランチの push でプレビューが自動で作られる。プレビューは Vercel のログインが必要）。URL は2つ：
 - `/`：習慣（初回登録と通常利用は同じページの状態切替）。見出しの下に再開カードと `/notes` へのリンク（習慣が未登録・読み込みエラーでも表示）。
 - `/notes`：開発ノート（登録フォーム、検索、絞り込み、一覧、バックアップ）。習慣が未登録でも使える。
 
