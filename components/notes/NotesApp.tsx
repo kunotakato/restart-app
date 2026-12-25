@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { Header } from "@/components/Header";
+import { BackupSection } from "@/components/notes/BackupSection";
 import { NoteForm, secondaryButton } from "@/components/notes/NoteForm";
 import { NoteList } from "@/components/notes/NoteList";
 import { NotesNotice } from "@/components/notes/NotesNotice";
@@ -78,6 +79,9 @@ export function NotesApp() {
           </div>
         )}
       </div>
+
+      {/* ノート・習慣が読み込めない状態でも、バックアップから復元できるように常に表示する */}
+      {state.phase !== "loading" && <BackupSection />}
 
       <p className="mt-6 text-sm text-muted">{NOTES_STORAGE_NOTE}</p>
     </main>

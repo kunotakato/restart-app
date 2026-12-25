@@ -1,7 +1,8 @@
 // RE:START のブラウザ確認（Chrome DevTools Protocol を直接使う。依存パッケージなし）
 // 通常は `npm run test:e2e`（e2e/run-e2e.sh）から実行する。
 // usage: node e2e/cdp-check.mjs <appBase> <debugBase> <shotsDir>
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 const [BASE, DEBUG, SHOTS] = process.argv.slice(2);
 mkdirSync(SHOTS, { recursive: true });
@@ -15,7 +16,14 @@ const record = (id, pass, detail) => {
 const STORAGE_PATCH = `(() => {
   const realGet = Storage.prototype.getItem, realSet = Storage.prototype.setItem;
   Storage.prototype.getItem = function (...a) { if (window.__failGet) throw new DOMException("blocked", "SecurityError"); return realGet.apply(this, a); };
-  Storage.prototype.setItem = function (...a) { if (window.__failSet) throw new DOMException("quota", "QuotaExceededError"); return realSet.apply(this, a); };
+  Storage.prototype.setItem = function (...a) {
+    if (window.__failSet) throw new DOMException("quota", "QuotaExceededError");
+    // __failSetCalls = [2] で「設定後2回目の setItem だけ失敗」（バックアップの巻き戻しの確認用）
+    if (window.__failSetCalls) { window.__setCount = (window.__setCount || 0) + 1; if (window.__failSetCalls.includes(window.__setCount)) throw new DOMException("quota", "QuotaExceededError"); }
+    return realSet.apply(this, a);
+  };
+  const realRemove = Storage.prototype.removeItem;
+  Storage.prototype.removeItem = function (...a) { if (window.__failRemove) throw new DOMException("blocked", "SecurityError"); return realRemove.apply(this, a); };
   window.__raw = () => realGet.call(localStorage, "restart:v1");
   window.__write = (v) => realSet.call(localStorage, "restart:v1", v);
   window.__rawKey = (k) => realGet.call(localStorage, k);
@@ -155,6 +163,13 @@ class Page {
       });
     }
     await sleep(50);
+  }
+  /** ファイル選択欄に、ディスク上の実際のファイルを設定する（change イベントが発生する） */
+  async setFile(selector, path) {
+    await this.send("DOM.enable");
+    const r = await this.send("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(selector)})` });
+    await this.send("DOM.setFileInputFiles", { files: [path], objectId: r.result.objectId });
+    await sleep(150);
   }
   async shot(name) {
     const { width, height } = await this.eval(
@@ -1086,6 +1101,150 @@ await scenario("notes-resume", async () => {
   await p.close();
 });
 
+await scenario("notes-backup", async () => {
+  const p = await Page.open();
+  const dir = resolve(SHOTS, "..", "backup-files");
+  mkdirSync(dir, { recursive: true });
+  await p.send("Page.setDownloadBehavior", { behavior: "allow", downloadPath: dir });
+  const habit = dataFromPattern("✓✓−✓○");
+  const notes = JSON.stringify({
+    schemaVersion: 1,
+    notes: [
+      noteJson({ id: "e", type: "error", title: "バックアップのエラー", errorText: "Error: Cannot find module './Foo'", cause: "", fix: "パスを直した" }),
+      noteJson({ id: "d", type: "dev", title: "バックアップの開発", done: "d", decided: "", remaining: "続き", remainingDone: false }),
+      noteJson({ id: "l", type: "learn", title: "バックアップの学習", body: "b" }),
+    ],
+  });
+  await openNotes(p, { notes, habit });
+  let t = await p.text();
+  const guide = has(t, "記録が消える場合があります", "書き出したファイルは暗号化されません", "Safari でこの画面を開き、「書き出す」でファイルを保存する", "ホーム画面に追加する", "追加したアプリでこの画面を開き、保存したファイルを読み込む");
+  record("NT-案内", guide, `/notes に Safari の消失（「消える場合があります」）・暗号化なし・ホーム画面追加の順番（書き出し→追加→読み込み）を表示=${guide}`);
+
+  // NT11：実際のファイルで 書き出し → データ消去 → 読み込み
+  const habitBefore = await p.raw();
+  const notesBefore = await savedNotes(p);
+  await p.eval(`__n.button(document.querySelector("section[aria-labelledby=backup-heading]"), "書き出す（JSONファイル）")`);
+  const file = `${dir}/restart-backup-${TODAY}.json`;
+  for (let i = 0; i < 100 && !existsSync(file); i++) await sleep(100);
+  const exportedOk = existsSync(file) && (() => { const v = JSON.parse(readFileSync(file, "utf8")); return v.format === "restart-backup" && v.version === 1 && v.notes.notes.length === 3 && v.habit.habit.name === "毎日10分読書する"; })();
+  await p.eval("localStorage.clear(), true");
+  await p.goto(NOTES_URL);
+  await p.waitFor(`!!document.getElementById("note-create-heading")`);
+  await p.eval(NOTES_HELPERS);
+  const cleared = (await p.raw()) === null && (await notesRaw(p)) === null;
+  await p.setFile("#backup-file", file);
+  await p.waitText("このバックアップで置き換えますか？", 3000);
+  t = await p.text();
+  const confirmOk = has(t, "現在のデータはファイルの内容に置き換わります", "先に「今のデータを書き出す」で書き出しておいてください", "今のデータを書き出す", "毎日10分読書する", "3件", "現在：未登録", "現在：0件");
+  await p.eval(`__n.button(document.querySelector("section[aria-labelledby=backup-heading]"), "置き換える")`);
+  await p.waitText("バックアップから復元しました。", 3000);
+  const restoredHabit = (await p.raw()) === habitBefore;
+  const restoredNotes = canon(await savedNotes(p)) === canon(notesBefore);
+  const listed = (await p.eval("__n.titles()")).length === 3;
+  await p.goto(BASE);
+  await ready(p);
+  t = await p.text();
+  const habitShown = has(t, "毎日10分読書する", "3日", "1回", "75.0%", "続き");
+  record(
+    "NT11",
+    exportedOk && cleared && confirmOk && restoredHabit && restoredNotes && listed && habitShown,
+    `ファイル書き出し=${exportedOk}（restart-backup-${TODAY}.json）、消去=${cleared}、確認画面（置き換え・先に書き出す案内・習慣名・件数・現在の状態）=${confirmOk}、習慣の文字列が一致=${restoredHabit}、ノート一致=${restoredNotes}、画面に反映（一覧3件・習慣の集計・再開カード）=${listed && habitShown}`,
+  );
+
+  // NT12：不正なファイルは拒否し、現在のデータは変わらない
+  await openNotes(p, { notes, habit });
+  const bad = {
+    "broken.json": ["{oops", "ファイルが壊れているか、JSON ではないため"],
+    "habit-only.json": [habit, "RE:START のバックアップファイルではないため"],
+    "v2.json": [JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), version: 2 }), "読み込めない版のバックアップファイル"],
+    "bad-notes.json": [JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), notes: { schemaVersion: 1, notes: [{ id: 1 }] } }), "ノートのデータが正しくないため"],
+  };
+  const rawsNow = async () => `${await p.raw()}\u0000${await notesRaw(p)}`;
+  const before12 = await rawsNow();
+  const results12 = {};
+  for (const [name, [content, message]] of Object.entries(bad)) {
+    writeFileSync(`${dir}/${name}`, content);
+    await p.setFile("#backup-file", `${dir}/${name}`);
+    const shownMsg = await p.waitText(message, 3000);
+    results12[name] = shownMsg && (await p.text()).includes("現在のデータは変更していません。") && !(await p.text()).includes("このバックアップで置き換えますか？");
+  }
+  record("NT12", Object.values(results12).every(Boolean) && (await rawsNow()) === before12, `拒否と案内=${JSON.stringify(results12)}、習慣とノートの保存文字列は変化なし`);
+
+  // キャンセル・確認中の別タブ変更
+  await p.setFile("#backup-file", file);
+  await p.waitText("このバックアップで置き換えますか？", 3000);
+  await p.eval(`__n.button(document.querySelector("section[aria-labelledby=backup-heading]"), "キャンセル")`);
+  await sleep(100);
+  const cancelOk = !(await p.text()).includes("このバックアップで置き換えますか？") && (await rawsNow()) === before12;
+  await p.setFile("#backup-file", file);
+  await p.waitText("このバックアップで置き換えますか？", 3000);
+  const otherTab = JSON.stringify({ schemaVersion: 1, notes: [] });
+  await p.eval(`window.__writeKey(${JSON.stringify(NOTES_KEY)}, ${JSON.stringify(otherTab)}), true`);
+  await p.eval(`__n.button(document.querySelector("section[aria-labelledby=backup-heading]"), "置き換える")`);
+  const conflictMsg = await p.waitText("別のタブで記録が変更されました。復元は中止しました。", 3000);
+  const conflictOk = conflictMsg && (await notesRaw(p)) === otherTab && (await p.raw()) === habit;
+  record("NT13-確認", cancelOk && conflictOk, `キャンセルで変化なし=${cancelOk}、確認中に別タブで変更されたら中止し上書きしない=${conflictOk}`);
+
+  // NT13：2つ目の書き込み（習慣）が失敗 → 両方とも元に戻す
+  const currentNotes = JSON.stringify({ schemaVersion: 1, notes: [noteJson({ id: "x", type: "learn", title: "現在のノート", body: "b" })] });
+  const currentHabit = dataFromPattern("✓", { name: "現在の習慣" });
+  await openNotes(p, { notes: currentNotes, habit: currentHabit });
+  const before13 = await rawsNow();
+  await p.setFile("#backup-file", file);
+  await p.waitText("このバックアップで置き換えますか？", 3000);
+  t = await p.text();
+  const showsCurrent = has(t, "現在：現在の習慣", "現在：1件");
+  await p.eval("window.__setCount = 0, window.__failSetCalls = [2], true");
+  await p.eval(`__n.button(document.querySelector("section[aria-labelledby=backup-heading]"), "置き換える")`);
+  const failMsg = await p.waitText("保存できなかったため、復元を中止しました。", 3000);
+  const rolledBack = (await rawsNow()) === before13;
+  const titles13 = await p.eval("__n.titles()");
+
+  // 元に戻す書き込みも失敗 → 明示する
+  await p.setFile("#backup-file", file);
+  await p.waitText("このバックアップで置き換えますか？", 3000);
+  await p.eval("window.__setCount = 0, window.__failSetCalls = [2, 3], true");
+  await p.eval(`__n.button(document.querySelector("section[aria-labelledby=backup-heading]"), "置き換える")`);
+  const rbMsg = await p.waitText("元に戻すこともできませんでした", 3000);
+  await p.eval("window.__failSetCalls = null, true");
+  record(
+    "NT13",
+    showsCurrent && failMsg && rolledBack && titles13.join() === "現在のノート" && rbMsg,
+    `確認画面に現在の状態=${showsCurrent}、習慣の書き込み失敗で両方元に戻る=${failMsg && rolledBack}（一覧も元のまま）、巻き戻しも失敗したら明示=${rbMsg}`,
+  );
+
+  // 現在のデータが壊れていても、読み込みで復元できる
+  await openNotes(p, { notes: "{broken", habit: "{broken" });
+  t = await p.text();
+  const errorShown = t.includes("ノートの保存データが壊れているため") && t.includes("バックアップ（書き出し・読み込み）");
+  await p.setFile("#backup-file", file);
+  await p.waitText("このバックアップで置き換えますか？", 3000);
+  const brokenShown = (await p.text()).includes("現在：保存データが壊れています");
+  await p.eval(`__n.button(document.querySelector("section[aria-labelledby=backup-heading]"), "置き換える")`);
+  const recovered = await p.waitFor(`!!document.getElementById("note-create-heading")`, 3000);
+  await p.eval(NOTES_HELPERS);
+  const recoveredOk = recovered && (await p.eval("__n.titles()")).length === 3 && (await p.raw()) === habitBefore;
+  record("NT11-破損から", errorShown && brokenShown && recoveredOk, `ノート・習慣が壊れた状態でもバックアップ欄を表示=${errorShown}、読み込みで復元=${recoveredOk}`);
+
+  // 書き出し：片方が壊れていたら、含めないことを明示して正常な方だけ書き出す
+  await openNotes(p, { notes, habit: "{broken" });
+  await p.eval(`__n.button(document.querySelector("section[aria-labelledby=backup-heading]"), "書き出す（JSONファイル）")`);
+  const partialMsg = await p.waitText("習慣の保存データが壊れているため含めていません。", 3000);
+  await openNotes(p, {});
+  await p.eval(`__n.button(document.querySelector("section[aria-labelledby=backup-heading]"), "書き出す（JSONファイル）")`);
+  const nothingMsg = await p.waitText("書き出すデータがありません。", 3000);
+  record("NT11-書き出し", partialMsg && nothingMsg, `壊れた方を含めないと明示=${partialMsg}、データなしは書き出さない=${nothingMsg}`);
+
+  // 初回登録画面の STORAGE_NOTE（承認2で変更した文言）
+  await p.goto(BASE);
+  await p.eval("localStorage.clear(), true");
+  await p.goto(BASE);
+  await setup(p);
+  t = await p.text();
+  record("NT-案内", has(t, "別の端末やブラウザには自動では引き継がれません。移すときはノート画面のバックアップを使ってください。"), "初回登録画面の保存に関する注意を、バックアップに合わせた文言に変更");
+  await p.close();
+});
+
 await scenario("notes-responsive", async () => {
   const p = await Page.open();
   const longError = "Error:" + "x".repeat(600) + "/src/very/long/path/without/spaces/" + "y".repeat(400);
@@ -1107,7 +1266,7 @@ await scenario("notes-responsive", async () => {
       const vw = document.documentElement.clientWidth;
       const overflowX = document.documentElement.scrollWidth > vw;
       const outside = [...document.querySelectorAll("main *")].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && (r.right > vw + 1 || r.left < -1); }).length;
-      const smallButtons = [...document.querySelectorAll("button, main label:has(input[type=radio]), main label:has(input[type=checkbox]), main a")].filter((b) => b.getBoundingClientRect().height < 48).length;
+      const smallButtons = [...document.querySelectorAll("button, main label:has(input[type=radio]), main label:has(input[type=checkbox]), main a, input[type=file]")].filter((b) => b.getBoundingClientRect().height < 48).length;
       const clipped = [...document.querySelectorAll("dd, h4, p")].filter((e) => e.scrollWidth > e.clientWidth + 1).length;
       return { vw, overflowX, outside, smallButtons, clipped };
     })()`);
